@@ -1,0 +1,218 @@
+<!--
+  Dashboard Kanopi Otomatis (web buatan sendiri)
+  Terhubung langsung ke Firebase Realtime Database lewat SDK Firebase (modul ES).
+  Fungsi: tampil data sensor, status kanopi, kontrol Auto/Manual, tombol Open/Close,
+          slider ambang hujan & gelap, dan grafik riwayat.
+  Sebelum dipakai: isi firebaseConfig di bagian <script> di bawah.
+-->
+
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kanopi Otomatis</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --txt:#e2e8f0; --muted:#94a3b8; --blue:#38bdf8; --ok:#4ade80; --bad:#f87171; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font-family:system-ui,Segoe UI,Roboto,sans-serif; }
+  .wrap { max-width:720px; margin:0 auto; padding:16px; }
+  header { display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; }
+  h1 { font-size:20px; margin:0; color:var(--blue); }
+  .badge { font-size:13px; padding:4px 10px; border-radius:99px; background:var(--card); border:1px solid var(--line); }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--bad); margin-right:6px; }
+  .dot.on { background:var(--ok); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
+  .gauges { display:flex; gap:12px; justify-content:space-around; }
+  .gauge { text-align:center; }
+  .ring { --p:0; width:130px; height:130px; border-radius:50%; margin:6px auto 0; display:grid; place-items:center;
+          background:conic-gradient(var(--blue) calc(var(--p)*1%), #0b1220 0); }
+  .ring div { width:104px; height:104px; border-radius:50%; background:var(--card); display:grid; place-items:center; font-size:30px; font-weight:700; }
+  .label { font-size:12px; letter-spacing:.08em; color:var(--muted); text-transform:uppercase; }
+  .big { font-size:26px; font-weight:700; color:var(--blue); margin:6px 0 0; text-align:center; }
+  .row { display:flex; justify-content:space-between; align-items:center; }
+  .switch { position:relative; width:56px; height:30px; }
+  .switch input { display:none; }
+  .slider { position:absolute; inset:0; background:#475569; border-radius:99px; cursor:pointer; transition:.2s; }
+  .slider::before { content:""; position:absolute; width:24px; height:24px; left:3px; top:3px; background:#fff; border-radius:50%; transition:.2s; }
+  input:checked + .slider { background:var(--blue); }
+  input:checked + .slider::before { transform:translateX(26px); }
+  .btns { display:flex; gap:12px; }
+  button { flex:1; padding:14px; font-size:16px; font-weight:600; border:0; border-radius:12px; cursor:pointer; background:var(--blue); color:#0b1220; }
+  button.close { background:#e2e8f0; }
+  button:disabled { opacity:.35; cursor:not-allowed; }
+  .sl { margin-top:12px; }
+  .sl input[type=range] { width:100%; accent-color:var(--blue); }
+  .hint { font-size:12px; color:var(--muted); margin-top:6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Kanopi Otomatis</h1>
+    <span class="badge"><span id="dot" class="dot"></span><span id="online">Offline</span></span>
+  </header>
+
+  <div class="card">
+    <div class="gauges">
+      <div class="gauge"><div class="label">LDR val</div><div class="ring" id="gLdr"><div id="vLdr">-</div></div></div>
+      <div class="gauge"><div class="label">Rain val</div><div class="ring" id="gRain"><div id="vRain">-</div></div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div><div class="label">Auto mode</div><div class="hint">Matikan untuk kontrol manual</div></div>
+      <label class="switch"><input type="checkbox" id="auto"><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label" style="text-align:center">Kondisi cuaca</div>
+    <div class="big" id="cuaca">-</div>
+    <div class="label" style="text-align:center;margin-top:16px">Kanopi status</div>
+    <div class="big" id="status">-</div>
+  </div>
+
+  <div class="card">
+    <div class="label" style="margin-bottom:10px">Kontrol manual</div>
+    <div class="btns">
+      <button id="btnOpen">Open</button>
+      <button id="btnClose" class="close">Close</button>
+    </div>
+    <div class="hint" id="manualHint"></div>
+  </div>
+
+  <div class="card">
+    <div class="label">Kalibrasi sensor</div>
+    <div class="sl">
+      <div class="row"><span>Ambang hujan (rain &lt; nilai = hujan)</span><b id="tHujan">-</b></div>
+      <input type="range" id="sHujan" min="0" max="4095" step="10">
+    </div>
+    <div class="sl">
+      <div class="row"><span>Ambang gelap (LDR)</span><b id="tGelap">-</b></div>
+      <input type="range" id="sGelap" min="0" max="4095" step="10">
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label" style="margin-bottom:8px">Riwayat sensor</div>
+    <canvas id="chart" height="200"></canvas>
+  </div>
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getDatabase, ref, onValue, update, query, limitToLast, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+// ====== ISI firebaseConfig DARI FIREBASE CONSOLE (Project settings > Your apps) ======
+// Nilai di bawah hanya CONTOH. Jangan unggah nilai asli ke repositori publik.
+const firebaseConfig = {
+  apiKey: "ISI_API_KEY",
+  authDomain: "NAMA-PROJECT.firebaseapp.com",
+  databaseURL: "https://NAMA-PROJECT-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "NAMA-PROJECT",
+  storageBucket: "NAMA-PROJECT.firebasestorage.app",
+  messagingSenderId: "ISI_SENDER_ID",
+  appId: "ISI_APP_ID"
+};
+// =================================================================
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+const $ = id => document.getElementById(id);
+const kontrolRef = ref(db, "kanopi/kontrol");
+
+let lastTs = 0;
+let autoOn = true;
+
+function setGauge(ringId, valId, v) {
+  $(ringId).style.setProperty("--p", Math.min(100, (v / 4095) * 100));
+  $(valId).textContent = v;
+}
+
+// [1] Terima data sensor secara realtime dari /kanopi/sensor lalu tampilkan di gauge & label
+onValue(ref(db, "kanopi/sensor"), snap => {
+  const s = snap.val(); if (!s) return;
+  setGauge("gLdr", "vLdr", s.ldr ?? 0);
+  setGauge("gRain", "vRain", s.rain ?? 0);
+  $("cuaca").textContent = s.cuaca ?? "-";
+  $("status").textContent = s.status ?? "-";
+  lastTs = s.ts ?? 0;
+  livePoint(s);
+});
+
+// [2] Baca status kontrol (Auto/Manual, ambang) dari /kanopi/kontrol agar tampilan selalu sinkron
+onValue(kontrolRef, snap => {
+  const k = snap.val(); if (!k) return;
+  autoOn = !!k.auto;
+  $("auto").checked = autoOn;
+  $("btnOpen").disabled = autoOn;
+  $("btnClose").disabled = autoOn;
+  $("manualHint").textContent = autoOn ? "Tombol aktif setelah Auto mode dimatikan." : "Mode manual aktif.";
+  if (document.activeElement !== $("sHujan")) { $("sHujan").value = k.ambangHujan ?? 2500; $("tHujan").textContent = $("sHujan").value; }
+  if (document.activeElement !== $("sGelap")) { $("sGelap").value = k.ambangGelap ?? 2500; $("tGelap").textContent = $("sGelap").value; }
+});
+
+// [3] Kirim perintah ke /kanopi/kontrol (dibaca ESP32 tiap beberapa detik)
+$("auto").addEventListener("change", e => update(kontrolRef, { auto: e.target.checked }));
+$("btnOpen").addEventListener("click", () => update(kontrolRef, { perintah: "buka" }));
+$("btnClose").addEventListener("click", () => update(kontrolRef, { perintah: "tutup" }));
+$("sHujan").addEventListener("input", e => $("tHujan").textContent = e.target.value);
+$("sGelap").addEventListener("input", e => $("tGelap").textContent = e.target.value);
+$("sHujan").addEventListener("change", e => update(kontrolRef, { ambangHujan: +e.target.value }));
+$("sGelap").addEventListener("change", e => update(kontrolRef, { ambangGelap: +e.target.value }));
+
+// Indikator Online: dianggap online jika data sensor terakhir masuk < 40 detik yang lalu
+setInterval(() => {
+  const on = lastTs && (Date.now() / 1000 - lastTs) < 40;
+  $("dot").classList.toggle("on", on);
+  $("online").textContent = on ? "Online" : "Offline";
+}, 2000);
+
+// [4] Grafik riwayat sensor (Chart.js)
+const chart = new Chart($("chart"), {
+  type: "line",
+  data: { labels: [], datasets: [
+    { label: "LDR", data: [], borderColor: "#facc15", tension: .3, pointRadius: 0 },
+    { label: "Rain", data: [], borderColor: "#38bdf8", tension: .3, pointRadius: 0 }
+  ]},
+  options: { scales: { y: { min: 0, max: 4095, ticks: { color: "#94a3b8" } }, x: { ticks: { color: "#94a3b8", maxTicksLimit: 6 } } },
+             plugins: { legend: { labels: { color: "#e2e8f0" } } } }
+});
+const MAX_TITIK = 60;
+let lastPointTs = 0;
+
+function addPoint(t, ldr, rain) {
+  chart.data.labels.push(new Date(t * 1000).toLocaleTimeString("id-ID"));
+  chart.data.datasets[0].data.push(ldr);
+  chart.data.datasets[1].data.push(rain);
+  while (chart.data.labels.length > MAX_TITIK) {
+    chart.data.labels.shift();
+    chart.data.datasets[0].data.shift();
+    chart.data.datasets[1].data.shift();
+  }
+}
+
+// Titik baru langsung dari data sensor realtime
+function livePoint(s) {
+  if (!s.ts || s.ts === lastPointTs) return;
+  lastPointTs = s.ts;
+  addPoint(s.ts, s.ldr ?? 0, s.rain ?? 0);
+  chart.update("none");
+}
+
+// Riwayat lama dimuat sekali saat halaman dibuka
+get(query(ref(db, "kanopi/riwayat"), limitToLast(30))).then(snap => {
+  const rows = [];
+  snap.forEach(c => rows.push(c.val()));
+  chart.data.labels = [];
+  chart.data.datasets[0].data = [];
+  chart.data.datasets[1].data = [];
+  rows.forEach(r => { if (r && r.t) addPoint(r.t, r.ldr ?? 0, r.rain ?? 0); });
+  chart.update("none");
+}).catch(() => {});
+</script>
+</body>
+</html>
